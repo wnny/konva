@@ -1081,17 +1081,18 @@
 
 			<button
 				type="button"
-				class="hud-icon-btn danger"
+				class="clear-btn"
 				onclick={() => (showClearModal = true)}
 				disabled={elementCount === 0}
-				title="모두 지우기"
-				aria-label="모두 지우기"
+				title={elementCount === 0 ? '초기화할 그림이 없습니다' : '캔버스 초기화'}
+				aria-label="캔버스 초기화"
 			>
-				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M3 6h18" />
 					<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
 					<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
 				</svg>
+				<span>초기화</span>
 			</button>
 
 			<div class="export-anchor">
@@ -1722,13 +1723,35 @@
 		color: #2563eb;
 	}
 
-	.hud-icon-btn.danger:hover:not(:disabled) {
-		background: #fef2f2;
-		color: #dc2626;
-	}
-
 	.hud-icon-btn:disabled {
 		opacity: 0.35;
+		cursor: not-allowed;
+	}
+
+	.clear-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 6px 12px;
+		background: #fef2f2;
+		color: #dc2626;
+		border: 1px solid #fecaca;
+		border-radius: 11px;
+		font-size: 13px;
+		font-weight: 700;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: all 0.16s ease;
+	}
+
+	.clear-btn:hover:not(:disabled) {
+		background: #fee2e2;
+		border-color: #fca5a5;
+		color: #b91c1c;
+	}
+
+	.clear-btn:disabled {
+		opacity: 0.45;
 		cursor: not-allowed;
 	}
 
@@ -2263,6 +2286,12 @@
 			padding: 5px 6px;
 		}
 		.zoom-controls {
+			display: none;
+		}
+		.clear-btn {
+			padding: 7px 9px;
+		}
+		.clear-btn span {
 			display: none;
 		}
 		.swatch-list {
