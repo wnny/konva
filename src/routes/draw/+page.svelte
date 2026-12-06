@@ -1000,7 +1000,7 @@
 
 			<button
 				type="button"
-				class="bar-icon-btn"
+				class="bar-icon-btn swap-btn"
 				onclick={swapCanvasOrientation}
 				title="가로/세로 방향 전환"
 				aria-label="가로 세로 방향 전환"
@@ -1058,7 +1058,7 @@
 				</button>
 			</div>
 
-			<div class="bar-divider"></div>
+			<div class="bar-divider zoom-divider"></div>
 
 			<div class="zoom-controls" aria-label="확대 및 축소">
 				<button
@@ -1105,7 +1105,7 @@
 		<div class="topbar-right">
 			<button
 				type="button"
-				class="bar-icon-btn"
+				class="bar-icon-btn shortcuts-btn"
 				onclick={() => (showShortcutsModal = true)}
 				title="단축키 안내 (?)"
 				aria-label="단축키 안내"
@@ -2255,10 +2255,46 @@
 	}
 
 	@media (max-width: 640px) {
+		.studio-topbar {
+			padding: 0 10px;
+			gap: 6px;
+		}
+		.topbar-left,
+		.topbar-center,
+		.topbar-right {
+			gap: 4px;
+		}
 		.tpl-trigger-name,
 		.zoom-controls,
+		.zoom-divider,
+		.swap-btn,
+		.shortcuts-btn,
 		.clear-btn span {
 			display: none;
+		}
+		.template-trigger {
+			padding: 4px 7px;
+			gap: 4px;
+		}
+		.tpl-trigger-dims {
+			font-size: 11px;
+			padding: 2px 5px;
+		}
+		.bar-icon-btn {
+			width: 28px;
+			height: 28px;
+		}
+		.clear-btn {
+			padding: 6px 8px;
+		}
+		.export-btn {
+			padding: 6px 11px;
+			font-size: 12px;
+			white-space: nowrap;
+			flex-shrink: 0;
+		}
+		.export-menu {
+			max-width: calc(100vw - 20px);
 		}
 	}
 </style>
