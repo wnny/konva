@@ -23,8 +23,10 @@ const config = {
 			"@/*": "./src/lib/*",
 		},
 		paths: {
-   		   base: process.argv.includes('dev') ? '' : '/konva'
-   		}
+			base:
+				process.env.BASE_PATH ??
+				(process.argv.includes('dev') || process.env.VERCEL ? '' : '/konva')
+		}
 	}
 };
 
