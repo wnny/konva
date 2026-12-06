@@ -2,10 +2,10 @@
 	import { onMount } from 'svelte';
 	import Konva from 'konva';
 	import {
-		BACKGROUND_OPTIONS,
 		CANVAS_SIZE_PRESETS,
 		COLOR_PALETTE,
 		createElementId,
+		type ArrowElement,
 		type CanvasBackground,
 		type DrawElement,
 		type EllipseElement,
@@ -13,6 +13,7 @@
 		type LineElement,
 		type Point,
 		type RectElement,
+		type StrokeDash,
 		type ToolType
 	} from '$lib/draw/types';
 	import {
@@ -49,12 +50,15 @@
 		downloadArtworkAi224,
 		downloadArtworkPng
 	} from '$lib/draw/export';
+	import CanvasTemplateModal from '$lib/draw/CanvasTemplateModal.svelte';
+	import StudioInspector from '$lib/draw/StudioInspector.svelte';
 
 	const TOOL_LABELS: Record<ToolType, string> = {
 		pen: '펜',
 		highlighter: '형광펜',
 		eraser: '지우개',
 		line: '직선',
+		arrow: '화살표',
 		rect: '사각형',
 		ellipse: '원 / 타원',
 		eyedropper: '스포이드',
@@ -77,13 +81,17 @@
 	let highlighterWidth = $state(22);
 	let eraserWidth = $state(20);
 	let currentOpacity = $state(1);
+	let strokeDash = $state<StrokeDash>('solid');
 	let shapeFillEnabled = $state(false);
+	let rectCornerRadius = $state(0);
+	let recentColors = $state<string[]>([]);
 
 	// Canvas settings
 	let canvasWidth = $state(CANVAS_SIZE_PRESETS[0].width);
 	let canvasHeight = $state(CANVAS_SIZE_PRESETS[0].height);
 	let background = $state<CanvasBackground>('white');
 	let showGrid = $state(false);
+	let gridSpacing = $state(32);
 	let zoomScale = $state(1);
 
 	// History & persistence state
@@ -91,7 +99,9 @@
 	let hydrated = $state(false);
 	let saveStatus = $state<'idle' | 'saved'>('idle');
 
-	// UI overlays & interaction state
+	// UI overlays & studio panels
+	let showInspector = $state(true);
+	let showTemplateModal = $state(false);
 	let isSpacePressed = $state(false);
 	let isAltPressed = $state(false);
 	let isPanning = $state(false);
@@ -107,12 +117,12 @@
 	let cursorY = $state(0);
 	let cursorCanvasPos = $state<Point | null>(null);
 
-	// Imperative drawing session state (not reactive for 60fps pointer updates)
+	// Imperative drawing session state (non-reactive for 60fps pointer updates)
 	let isDrawing = false;
 	let activeFreehand: FreehandElement | null = null;
 	let activeFreehandNode: Konva.Line | null = null;
 	let shapeStartPoint: Point | null = null;
-	let activeShapeElement: LineElement | RectElement | EllipseElement | null = null;
+	let activeShapeElement: LineElement | ArrowElement | RectElement | EllipseElement | null = null;
 	let panStartPointer: Point | null = null;
 	let panStartStagePos: Point | null = null;
 	let lastPinchDistance: number | null = null;
@@ -127,9 +137,11 @@
 	let elementCount = $derived(history.present.length);
 	let zoomPercent = $derived(Math.round(zoomScale * 100));
 	let isShapeTool = $derived(
-		effectiveTool === 'line' || effectiveTool === 'rect' || effectiveTool === 'ellipse'
+		effectiveTool === 'line' ||
+			effectiveTool === 'arrow' ||
+			effectiveTool === 'rect' ||
+			effectiveTool === 'ellipse'
 	);
-	let isColorDisabled = $derived(effectiveTool === 'eraser' || effectiveTool === 'hand');
 	let showBrushCursor = $derived(
 		cursorVisible &&
 			!isPanning &&
@@ -152,10 +164,20 @@
 
 	let brushCursorSize = $derived(Math.max(8, activeWidth * zoomScale));
 
-	let activePresetId = $derived(
-		CANVAS_SIZE_PRESETS.find((p) => p.width === canvasWidth && p.height === canvasHeight)?.id ??
-			'custom'
+	let activeTemplateName = $derived(
+		CANVAS_SIZE_PRESETS.find((p) => p.width === canvasWidth && p.height === canvasHeight)?.name ??
+			'사용자 지정'
 	);
+
+	function recordRecentColor(hex: string) {
+		const normalized = hex.toLowerCase();
+		recentColors = [normalized, ...recentColors.filter((c) => c !== normalized)].slice(0, 8);
+	}
+
+	function handleColorChange(hex: string) {
+		currentColor = hex;
+		recordRecentColor(hex);
+	}
 
 	function handleViewportPointerMove(e: PointerEvent) {
 		if (e.pointerType === 'touch') {
@@ -186,7 +208,7 @@
 		if (!bgLayer || !drawingLayer) return;
 		const hex = sampleColorAtPointer(bgLayer, drawingLayer, pointer, background);
 		if (hex) {
-			currentColor = hex;
+			handleColorChange(hex);
 			if (currentTool === 'eyedropper') {
 				selectTool('pen');
 			}
@@ -236,15 +258,15 @@
 	function fitToScreen() {
 		if (!stage || !viewportEl) return;
 		const rect = viewportEl.getBoundingClientRect();
-		const isMobile = rect.width < 640;
+		const isMobile = rect.width < 900;
 		const fit = fitCanvasToViewport(
 			rect.width,
 			rect.height,
 			canvasWidth,
 			canvasHeight,
 			isMobile
-				? { top: 68, right: 16, bottom: 84, left: 16 }
-				: { top: 74, right: 36, bottom: 96, left: 36 }
+				? { top: 20, right: 16, bottom: 86, left: 16 }
+				: { top: 28, right: 32, bottom: 52, left: 32 }
 		);
 		stage.scale({ x: fit.scale, y: fit.scale });
 		stage.position(fit.position);
@@ -321,9 +343,8 @@
 			previewLayer?.destroyChildren();
 			previewLayer?.batchDraw();
 
-			// Avoid committing tiny accidental clicks with zero size
 			const isMeaningful =
-				finished.type === 'line'
+				finished.type === 'line' || finished.type === 'arrow'
 					? Math.hypot(
 							finished.points[2] - finished.points[0],
 							finished.points[3] - finished.points[1]
@@ -365,15 +386,20 @@
 		showToast('캔버스를 초기화했습니다 (Ctrl+Z로 복구 가능)');
 	}
 
-	function handlePresetChange(presetId: string) {
-		const preset = CANVAS_SIZE_PRESETS.find((p) => p.id === presetId);
-		if (!preset) return;
-		canvasWidth = preset.width;
-		canvasHeight = preset.height;
+	function applyCanvasSize(width: number, height: number, label?: string) {
+		canvasWidth = width;
+		canvasHeight = height;
 		queueMicrotask(() => {
 			syncLiveDrawingLayer();
 			fitToScreen();
 		});
+		if (label) {
+			showToast(`캔버스 변경: ${label}`);
+		}
+	}
+
+	function swapCanvasOrientation() {
+		applyCanvasSize(canvasHeight, canvasWidth, `${canvasHeight}×${canvasWidth}`);
 	}
 
 	function handleExport(mode: 'png-2x' | 'png-transparent' | 'png-ai-224' | 'clipboard') {
@@ -412,19 +438,20 @@
 	function updateShapePreview(endPoint: Point, shiftKey: boolean) {
 		if (!shapeStartPoint || !previewLayer) return;
 
-		let element: LineElement | RectElement | EllipseElement | null = null;
+		let element: LineElement | ArrowElement | RectElement | EllipseElement | null = null;
 		const id = activeShapeElement?.id ?? createElementId();
 		const fill = shapeFillEnabled ? currentColor : null;
 
-		if (currentTool === 'line') {
+		if (currentTool === 'line' || currentTool === 'arrow') {
 			const constrained = constrainLineEndpoint(shapeStartPoint, endPoint, shiftKey);
 			element = {
 				id,
-				type: 'line',
+				type: currentTool,
 				points: [shapeStartPoint.x, shapeStartPoint.y, constrained.x, constrained.y],
 				color: currentColor,
 				width: activeWidth,
-				opacity: currentOpacity
+				opacity: currentOpacity,
+				dash: strokeDash
 			};
 		} else if (currentTool === 'rect') {
 			const rect = computeRectFromDrag(shapeStartPoint, endPoint, shiftKey);
@@ -438,7 +465,9 @@
 				color: currentColor,
 				strokeWidth: activeWidth,
 				fill,
-				opacity: currentOpacity
+				opacity: currentOpacity,
+				dash: strokeDash,
+				cornerRadius: rectCornerRadius
 			};
 		} else if (currentTool === 'ellipse') {
 			const ellipse = computeEllipseFromDrag(shapeStartPoint, endPoint, shiftKey);
@@ -452,7 +481,8 @@
 				color: currentColor,
 				strokeWidth: activeWidth,
 				fill,
-				opacity: currentOpacity
+				opacity: currentOpacity,
+				dash: strokeDash
 			};
 		}
 
@@ -471,12 +501,13 @@
 		const h = canvasHeight;
 		const bg = background;
 		const grid = showGrid;
+		const spacing = gridSpacing;
 
 		if (bgLayer) {
 			renderBackgroundLayer(bgLayer, w, h, bg);
 		}
 		if (gridLayer) {
-			renderGridLayer(gridLayer, w, h, bg, grid);
+			renderGridLayer(gridLayer, w, h, bg, grid, spacing);
 		}
 		if (drawingLayer) {
 			drawingLayer.clip({ x: 0, y: 0, width: w, height: h });
@@ -548,7 +579,7 @@
 		stage.add(gridLayer);
 
 		renderBackgroundLayer(bgLayer, canvasWidth, canvasHeight, background);
-		renderGridLayer(gridLayer, canvasWidth, canvasHeight, background, showGrid);
+		renderGridLayer(gridLayer, canvasWidth, canvasHeight, background, showGrid, gridSpacing);
 		syncLiveDrawingLayer();
 		fitToScreen();
 
@@ -560,7 +591,6 @@
 			// Handle two-finger touch pinch & pan
 			if ('touches' in e.evt && e.evt.touches.length >= 2) {
 				e.evt.preventDefault();
-				// Abort single-finger stroke if it just started
 				if (isDrawing && activeFreehand && activeFreehand.points.length <= 6) {
 					cancelCurrentInteraction();
 				} else {
@@ -609,7 +639,8 @@
 					points: [pos.x, pos.y, pos.x + 0.01, pos.y + 0.01],
 					color: currentColor,
 					width: activeWidth,
-					opacity: effectiveTool === 'eraser' ? 1 : currentOpacity
+					opacity: effectiveTool === 'eraser' ? 1 : currentOpacity,
+					dash: effectiveTool === 'pen' ? strokeDash : undefined
 				};
 				activeFreehand = element;
 				const node = createKonvaNode(element) as Konva.Line;
@@ -618,6 +649,7 @@
 				drawingLayer?.batchDraw();
 			} else if (
 				effectiveTool === 'line' ||
+				effectiveTool === 'arrow' ||
 				effectiveTool === 'rect' ||
 				effectiveTool === 'ellipse'
 			) {
@@ -688,7 +720,6 @@
 				const pts = activeFreehand.points;
 				const lastX = pts[pts.length - 2];
 				const lastY = pts[pts.length - 1];
-				// Skip redundant sub-pixel points to keep memory lean
 				if (Math.hypot(pos.x - lastX, pos.y - lastY) < 0.75) return;
 
 				pts.push(pos.x, pos.y);
@@ -732,7 +763,6 @@
 			zoomScale = next.scale;
 		});
 
-		// Window-level release handlers fix sticky drawing when pointer leaves canvas
 		const handleGlobalRelease = () => {
 			lastPinchDistance = null;
 			lastPinchCenter = null;
@@ -751,6 +781,7 @@
 				showExportMenu = false;
 				showClearModal = false;
 				showShortcutsModal = false;
+				showTemplateModal = false;
 				return;
 			}
 
@@ -813,7 +844,7 @@
 				const idx = Number(e.key) - 1;
 				const swatch = COLOR_PALETTE[idx];
 				if (swatch) {
-					currentColor = swatch.hex;
+					handleColorChange(swatch.hex);
 					if (currentTool === 'eraser' || currentTool === 'hand') {
 						selectTool('pen');
 					}
@@ -835,6 +866,9 @@
 					break;
 				case 'l':
 					selectTool('line');
+					break;
+				case 'a':
+					selectTool('arrow');
 					break;
 				case 'r':
 					selectTool('rect');
@@ -903,7 +937,6 @@
 			const oldW = stage.width();
 			const oldH = stage.height();
 			stage.size({ width, height });
-			// Keep canvas visually centered on resize
 			stage.position({
 				x: stage.x() + (width - oldW) / 2,
 				y: stage.y() + (height - oldH) / 2
@@ -941,53 +974,50 @@
 </script>
 
 <svelte:head>
-	<title>캔버스 - Yumi Draw</title>
+	<title>캔버스 스튜디오 - Yumi Draw</title>
 </svelte:head>
 
 <div class="studio-shell">
-	<!-- Top Floating HUD -->
-	<div class="hud-top">
-		<div class="hud-pill hud-left">
-			<label class="sr-only" for="canvas-preset-select">캔버스 비율</label>
-			<select
-				id="canvas-preset-select"
-				class="preset-select"
-				value={activePresetId}
-				onchange={(e) => handlePresetChange((e.currentTarget as HTMLSelectElement).value)}
-				title="캔버스 크기 선택"
+	<!-- Top Professional Studio Bar -->
+	<div class="studio-topbar">
+		<div class="topbar-left">
+			<button
+				type="button"
+				class="template-trigger"
+				onclick={() => (showTemplateModal = true)}
+				title="캔버스 사이즈 템플릿 선택"
 			>
-				{#each CANVAS_SIZE_PRESETS as preset (preset.id)}
-					<option value={preset.id}>{preset.label}</option>
-				{/each}
-			</select>
-
-			<div class="hud-divider"></div>
-
-			<div class="bg-switcher" role="group" aria-label="배경색 선택">
-				{#each BACKGROUND_OPTIONS as bgOpt (bgOpt.id)}
-					<button
-						type="button"
-						class="bg-dot"
-						class:active={background === bgOpt.id}
-						class:checker={bgOpt.id === 'transparent'}
-						style={bgOpt.id !== 'transparent' ? `background-color: ${bgOpt.preview}` : undefined}
-						onclick={() => (background = bgOpt.id)}
-						title={`배경: ${bgOpt.label}`}
-						aria-label={`배경: ${bgOpt.label}`}
-					></button>
-				{/each}
-			</div>
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<rect width="18" height="14" x="3" y="5" rx="2" />
+					<path d="M7 15h4" />
+				</svg>
+				<span class="tpl-trigger-name">{activeTemplateName}</span>
+				<span class="tpl-trigger-dims">{canvasWidth}×{canvasHeight}</span>
+				<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="m6 9 6 6 6-6" />
+				</svg>
+			</button>
 
 			<button
 				type="button"
-				class="hud-icon-btn"
+				class="bar-icon-btn"
+				onclick={swapCanvasOrientation}
+				title="가로/세로 방향 전환"
+				aria-label="가로 세로 방향 전환"
+			>
+				⇄
+			</button>
+
+			<button
+				type="button"
+				class="bar-icon-btn"
 				class:active={showGrid}
 				onclick={() => (showGrid = !showGrid)}
 				title="그리드 토글 (G)"
 				aria-label="그리드 토글"
 				aria-pressed={showGrid}
 			>
-				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<rect width="18" height="18" x="3" y="3" rx="2" />
 					<path d="M3 9h18M3 15h18M9 3v18M15 3v18" />
 				</svg>
@@ -998,47 +1028,47 @@
 			{/if}
 		</div>
 
-		<div class="hud-pill hud-right">
-			<div class="hud-group">
+		<div class="topbar-center">
+			<div class="bar-group">
 				<button
 					type="button"
-					class="hud-icon-btn"
+					class="bar-icon-btn"
 					onclick={handleUndo}
 					disabled={!canUndoState}
 					title="실행 취소 (Ctrl+Z)"
 					aria-label="실행 취소"
 				>
-					<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 						<path d="M3 7v6h6" />
 						<path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
 					</svg>
 				</button>
 				<button
 					type="button"
-					class="hud-icon-btn"
+					class="bar-icon-btn"
 					onclick={handleRedo}
 					disabled={!canRedoState}
 					title="다시 실행 (Ctrl+Shift+Z)"
 					aria-label="다시 실행"
 				>
-					<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 						<path d="M21 7v6h-6" />
 						<path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
 					</svg>
 				</button>
 			</div>
 
-			<div class="hud-divider"></div>
+			<div class="bar-divider"></div>
 
 			<div class="zoom-controls" aria-label="확대 및 축소">
 				<button
 					type="button"
-					class="hud-icon-btn"
+					class="bar-icon-btn"
 					onclick={() => zoomByFactor(1 / 1.15)}
 					title="축소 (-)"
 					aria-label="축소"
 				>
-					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
 						<path d="M5 12h14" />
 					</svg>
 				</button>
@@ -1052,22 +1082,30 @@
 				</button>
 				<button
 					type="button"
-					class="hud-icon-btn"
+					class="bar-icon-btn"
 					onclick={() => zoomByFactor(1.15)}
 					title="확대 (+)"
 					aria-label="확대"
 				>
-					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
 						<path d="M12 5v14M5 12h14" />
 					</svg>
 				</button>
+				<button
+					type="button"
+					class="zoom-fit-btn"
+					onclick={zoomToActualSize}
+					title="100% 실제 크기 (Ctrl+1)"
+				>
+					1:1
+				</button>
 			</div>
+		</div>
 
-			<div class="hud-divider"></div>
-
+		<div class="topbar-right">
 			<button
 				type="button"
-				class="hud-icon-btn"
+				class="bar-icon-btn"
 				onclick={() => (showShortcutsModal = true)}
 				title="단축키 안내 (?)"
 				aria-label="단축키 안내"
@@ -1081,13 +1119,28 @@
 
 			<button
 				type="button"
+				class="bar-icon-btn inspector-toggle"
+				class:active={showInspector}
+				onclick={() => (showInspector = !showInspector)}
+				title={showInspector ? '속성 패널 숨기기' : '속성 패널 열기'}
+				aria-label="속성 패널 토글"
+				aria-pressed={showInspector}
+			>
+				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<rect width="18" height="18" x="3" y="3" rx="2" />
+					<path d="M15 3v18" />
+				</svg>
+			</button>
+
+			<button
+				type="button"
 				class="clear-btn"
 				onclick={() => (showClearModal = true)}
 				disabled={elementCount === 0}
 				title={elementCount === 0 ? '초기화할 그림이 없습니다' : '캔버스 초기화'}
 				aria-label="캔버스 초기화"
 			>
-				<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M3 6h18" />
 					<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
 					<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
@@ -1103,7 +1156,7 @@
 					aria-expanded={showExportMenu}
 					aria-haspopup="menu"
 				>
-					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
 						<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
 						<polyline points="7 10 12 15 17 10" />
 						<line x1="12" x2="12" y1="15" y2="3" />
@@ -1128,7 +1181,7 @@
 						<div class="export-sep"></div>
 						<button type="button" class="export-item" role="menuitem" onclick={() => handleExport('clipboard')}>
 							<span class="export-item-title">클립보드에 복사</span>
-							<span class="export-item-sub">바로 붙여넣기 가능</span>
+							<span class="export-item-sub">Ctrl+C · 바로 붙여넣기 가능</span>
 						</button>
 					</div>
 				{/if}
@@ -1136,266 +1189,292 @@
 		</div>
 	</div>
 
-	<!-- Interactive Canvas Viewport -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
-		class="canvas-viewport"
-		class:cursor-none={showBrushCursor}
-		class:cursor-grab={effectiveTool === 'hand' && !isPanning}
-		class:cursor-grabbing={isPanning}
-		class:cursor-crosshair={(isShapeTool || effectiveTool === 'eyedropper') && !isPanning}
-		bind:this={viewportEl}
-		onpointermove={handleViewportPointerMove}
-		onpointerleave={handleViewportPointerLeave}
-		oncontextmenu={(e) => e.preventDefault()}
-	>
-		<!-- Dedicated empty mount node for Konva so Konva never wipes sibling Svelte overlays -->
-		<div class="konva-host" bind:this={konvaHostEl}></div>
+	<!-- Main 3-Column Desktop Studio Body -->
+	<div class="studio-body">
+		<!-- Left Vertical Tool Sidebar (Desktop) -->
+		<nav class="left-tool-rail" aria-label="드로잉 도구 사이드바">
+			<div class="rail-section">
+				<span class="rail-label">그리기</span>
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'pen'}
+					onclick={() => selectTool('pen')}
+					title="펜 (P / B)"
+					aria-label="펜"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+					</svg>
+					<span class="rail-key">P</span>
+				</button>
 
-		{#if showBrushCursor}
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'highlighter'}
+					onclick={() => selectTool('highlighter')}
+					title="형광펜 (H)"
+					aria-label="형광펜"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="m9 11-6 6v3h9l3-3" />
+						<path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+					</svg>
+					<span class="rail-key">H</span>
+				</button>
+
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'eraser'}
+					onclick={() => selectTool('eraser')}
+					title="지우개 (E)"
+					aria-label="지우개"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+						<path d="M22 21H7" />
+						<path d="m5 11 9 9" />
+					</svg>
+					<span class="rail-key">E</span>
+				</button>
+			</div>
+
+			<div class="rail-divider"></div>
+
+			<div class="rail-section">
+				<span class="rail-label">도형</span>
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'line'}
+					onclick={() => selectTool('line')}
+					title="직선 (L · Shift로 45° 정렬)"
+					aria-label="직선"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+						<line x1="5" y1="19" x2="19" y2="5" />
+					</svg>
+					<span class="rail-key">L</span>
+				</button>
+
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'arrow'}
+					onclick={() => selectTool('arrow')}
+					title="화살표 (A · Shift로 45° 정렬)"
+					aria-label="화살표"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="M5 19 19 5" />
+						<path d="M9 5h10v10" />
+					</svg>
+					<span class="rail-key">A</span>
+				</button>
+
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'rect'}
+					onclick={() => selectTool('rect')}
+					title="사각형 (R · Shift로 정사각형)"
+					aria-label="사각형"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<rect width="16" height="16" x="4" y="4" rx="2" />
+					</svg>
+					<span class="rail-key">R</span>
+				</button>
+
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'ellipse'}
+					onclick={() => selectTool('ellipse')}
+					title="원 / 타원 (C · Shift로 정원)"
+					aria-label="원 또는 타원"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<circle cx="12" cy="12" r="8" />
+					</svg>
+					<span class="rail-key">C</span>
+				</button>
+			</div>
+
+			<div class="rail-divider"></div>
+
+			<div class="rail-section">
+				<span class="rail-label">탐색</span>
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'eyedropper'}
+					onclick={() => selectTool('eyedropper')}
+					title="스포이드 (I 또는 Alt+클릭)"
+					aria-label="스포이드"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="m2 22 1-1h3l9-9" />
+						<path d="M3 21v-3l9-9" />
+						<path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+					</svg>
+					<span class="rail-key">I</span>
+				</button>
+
+				<button
+					type="button"
+					class="rail-btn"
+					class:active={effectiveTool === 'hand'}
+					onclick={() => selectTool('hand')}
+					title="화면 이동 (V · Space 또는 우클릭 드래그)"
+					aria-label="화면 이동"
+				>
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+						<path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" />
+						<path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" />
+						<path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" />
+						<path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+					</svg>
+					<span class="rail-key">V</span>
+				</button>
+			</div>
+		</nav>
+
+		<!-- Center Interactive Canvas Workspace -->
+		<div class="canvas-stage-area">
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
-				class="brush-cursor"
-				class:is-eraser={effectiveTool === 'eraser'}
-				class:is-highlighter={effectiveTool === 'highlighter'}
-				style="
-					left: {cursorX}px;
-					top: {cursorY}px;
-					width: {brushCursorSize}px;
-					height: {brushCursorSize}px;
-					border-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};
-					background-color: {effectiveTool === 'eraser' ? 'rgba(255, 255, 255, 0.35)' : 'transparent'};
-				"
-				aria-hidden="true"
+				class="canvas-viewport"
+				class:cursor-none={showBrushCursor}
+				class:cursor-grab={effectiveTool === 'hand' && !isPanning}
+				class:cursor-grabbing={isPanning}
+				class:cursor-crosshair={(isShapeTool || effectiveTool === 'eyedropper') && !isPanning}
+				bind:this={viewportEl}
+				onpointermove={handleViewportPointerMove}
+				onpointerleave={handleViewportPointerLeave}
+				oncontextmenu={(e) => e.preventDefault()}
 			>
-				<span
-					class="brush-cursor-dot"
-					style="background-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};"
-				></span>
-			</div>
-		{/if}
-	</div>
+				<div class="konva-host" bind:this={konvaHostEl}></div>
 
-	<!-- Desktop Live Status Pill (Bottom-Left) -->
-	<div class="desktop-status-bar" aria-live="off">
-		<span class="status-tool">{activeToolLabel}</span>
-		<span class="status-sep">·</span>
-		<span class="status-coords" class:out={!isCursorInsideCanvas}>
-			{#if cursorCanvasPos}
-				X {cursorCanvasPos.x}, Y {cursorCanvasPos.y}
-			{:else}
-				{canvasWidth}×{canvasHeight}
-			{/if}
-		</span>
-		<span class="status-sep">·</span>
-		<span class="status-hint">Alt+휠 굵기 · 우클릭 이동 · Alt+클릭 스포이드</span>
-	</div>
-
-	<!-- Bottom Floating Glassmorphism Toolbar -->
-	<div class="floating-dock" role="toolbar" aria-label="그리기 도구 모음">
-		<!-- Tools -->
-		<div class="tool-pill-group">
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'pen'}
-				onclick={() => selectTool('pen')}
-				title="펜 (P / B)"
-				aria-label="펜"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'highlighter'}
-				onclick={() => selectTool('highlighter')}
-				title="형광펜 (H)"
-				aria-label="형광펜"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="m9 11-6 6v3h9l3-3" />
-					<path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'eraser'}
-				onclick={() => selectTool('eraser')}
-				title="지우개 (E)"
-				aria-label="지우개"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-					<path d="M22 21H7" />
-					<path d="m5 11 9 9" />
-				</svg>
-			</button>
-
-			<div class="tool-mini-sep"></div>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'line'}
-				onclick={() => selectTool('line')}
-				title="직선 (L · Shift로 45° 정렬)"
-				aria-label="직선"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-					<line x1="5" y1="19" x2="19" y2="5" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'rect'}
-				onclick={() => selectTool('rect')}
-				title="사각형 (R · Shift로 정사각형)"
-				aria-label="사각형"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<rect width="16" height="16" x="4" y="4" rx="2" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'ellipse'}
-				onclick={() => selectTool('ellipse')}
-				title="원 / 타원 (C · Shift로 정원)"
-				aria-label="원 또는 타원"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<circle cx="12" cy="12" r="8" />
-				</svg>
-			</button>
-
-			<div class="tool-mini-sep"></div>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'eyedropper'}
-				onclick={() => selectTool('eyedropper')}
-				title="스포이드 (I 또는 Alt+클릭)"
-				aria-label="스포이드"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="m2 22 1-1h3l9-9" />
-					<path d="M3 21v-3l9-9" />
-					<path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				class="tool-btn"
-				class:active={effectiveTool === 'hand'}
-				onclick={() => selectTool('hand')}
-				title="화면 이동 (V · Space 또는 우클릭 드래그)"
-				aria-label="화면 이동"
-			>
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" />
-					<path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" />
-					<path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" />
-					<path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
-				</svg>
-			</button>
-		</div>
-
-		<div class="dock-divider"></div>
-
-		<!-- Colors -->
-		<div class="color-section" class:dimmed={isColorDisabled}>
-			<div class="swatch-list" role="group" aria-label="추천 색상">
-				{#each COLOR_PALETTE as swatch, i (swatch.hex)}
-					<button
-						type="button"
-						class="swatch-btn"
-						class:active={currentColor.toLowerCase() === swatch.hex.toLowerCase()}
-						style="background-color: {swatch.hex}"
-						disabled={isColorDisabled}
-						onclick={() => (currentColor = swatch.hex)}
-						title={i < 9 ? `${swatch.name} (${i + 1})` : swatch.name}
-						aria-label={swatch.name}
-					></button>
-				{/each}
+				{#if showBrushCursor}
+					<div
+						class="brush-cursor"
+						class:is-eraser={effectiveTool === 'eraser'}
+						class:is-highlighter={effectiveTool === 'highlighter'}
+						style="
+							left: {cursorX}px;
+							top: {cursorY}px;
+							width: {brushCursorSize}px;
+							height: {brushCursorSize}px;
+							border-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};
+							background-color: {effectiveTool === 'eraser' ? 'rgba(255, 255, 255, 0.35)' : 'transparent'};
+						"
+						aria-hidden="true"
+					>
+						<span
+							class="brush-cursor-dot"
+							style="background-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};"
+						></span>
+					</div>
+				{/if}
 			</div>
 
-			<label class="color-picker-wrapper" title="사용자 지정 색상" style="background-color: {currentColor}">
-				<input type="color" bind:value={currentColor} disabled={isColorDisabled} aria-label="색상 선택" />
-				<span class="picker-ring" aria-hidden="true">+</span>
-			</label>
-		</div>
+			<!-- Bottom-Left Desktop Status Bar -->
+			<div class="desktop-status-bar" aria-live="off">
+				<span class="status-tool">{activeToolLabel}</span>
+				<span class="status-sep">·</span>
+				<span class="status-coords" class:out={!isCursorInsideCanvas}>
+					{#if cursorCanvasPos}
+						X {cursorCanvasPos.x}, Y {cursorCanvasPos.y}
+					{:else}
+						{canvasWidth}×{canvasHeight}
+					{/if}
+				</span>
+				<span class="status-sep">·</span>
+				<span class="status-hint">Alt+휠 굵기 · 우클릭 이동 · Alt+클릭 스포이드</span>
+			</div>
 
-		<div class="dock-divider"></div>
-
-		<!-- Brush Width & Opacity / Fill -->
-		<div class="slider-group">
-			<div class="slider-control" title="선 굵기 ([ / ] 또는 Alt+휠)">
-				<span
-					class="dot-preview"
-					style="
-						width: {Math.min(18, Math.max(4, activeWidth * 0.45))}px;
-						height: {Math.min(18, Math.max(4, activeWidth * 0.45))}px;
-						background-color: {isColorDisabled ? '#64748b' : currentColor};
-						opacity: {effectiveTool === 'eraser' ? 0.6 : currentOpacity};
-					"
-				></span>
+			<!-- Mobile/Tablet Compact Bottom Dock (< 900px only) -->
+			<div class="mobile-dock" role="toolbar" aria-label="모바일 도구 모음">
+				<div class="m-group">
+					<button type="button" class="m-btn" class:active={effectiveTool === 'pen'} onclick={() => selectTool('pen')} aria-label="펜">펜</button>
+					<button type="button" class="m-btn" class:active={effectiveTool === 'highlighter'} onclick={() => selectTool('highlighter')} aria-label="형광펜">형광</button>
+					<button type="button" class="m-btn" class:active={effectiveTool === 'eraser'} onclick={() => selectTool('eraser')} aria-label="지우개">지우개</button>
+					<button type="button" class="m-btn" class:active={effectiveTool === 'arrow'} onclick={() => selectTool('arrow')} aria-label="화살표">화살표</button>
+					<button type="button" class="m-btn" class:active={effectiveTool === 'rect'} onclick={() => selectTool('rect')} aria-label="사각형">사각</button>
+					<button type="button" class="m-btn" class:active={effectiveTool === 'ellipse'} onclick={() => selectTool('ellipse')} aria-label="원">원</button>
+				</div>
+				<label class="m-color" style="background-color: {currentColor}">
+					<input
+						type="color"
+						value={currentColor}
+						oninput={(e) => handleColorChange((e.currentTarget as HTMLInputElement).value)}
+						aria-label="색상 선택"
+					/>
+				</label>
 				<input
 					type="range"
 					min="1"
 					max="60"
 					value={activeWidth}
 					oninput={(e) => setActiveWidth(Number((e.currentTarget as HTMLInputElement).value))}
-					class="modern-slider"
+					class="m-slider"
 					aria-label="선 굵기"
 				/>
-				<span class="slider-value">{activeWidth}px</span>
+				<span class="m-width">{activeWidth}px</span>
 			</div>
-
-			{#if effectiveTool !== 'eraser' && effectiveTool !== 'hand' && effectiveTool !== 'eyedropper'}
-				<div class="slider-control opacity-control" title="투명도">
-					<span class="slider-label">투명도</span>
-					<input
-						type="range"
-						min="0.1"
-						max="1"
-						step="0.05"
-						bind:value={currentOpacity}
-						class="modern-slider short"
-						aria-label="투명도"
-					/>
-					<span class="slider-value">{Math.round(currentOpacity * 100)}%</span>
-				</div>
-			{/if}
-
-			{#if currentTool === 'rect' || currentTool === 'ellipse'}
-				<button
-					type="button"
-					class="fill-toggle"
-					class:active={shapeFillEnabled}
-					onclick={() => (shapeFillEnabled = !shapeFillEnabled)}
-					title="도형 내부 채우기 토글"
-				>
-					{shapeFillEnabled ? '채움' : '외곽선'}
-				</button>
-			{/if}
 		</div>
+
+		<!-- Right Pro Inspector Sidebar (Desktop) -->
+		{#if showInspector}
+			<div class="inspector-wrap">
+				<StudioInspector
+					{effectiveTool}
+					{activeToolLabel}
+					{currentColor}
+					{activeWidth}
+					{currentOpacity}
+					{strokeDash}
+					{shapeFillEnabled}
+					{rectCornerRadius}
+					{recentColors}
+					{canvasWidth}
+					{canvasHeight}
+					{activeTemplateName}
+					{background}
+					{showGrid}
+					{gridSpacing}
+					onColorChange={handleColorChange}
+					onWidthChange={setActiveWidth}
+					onOpacityChange={(op) => (currentOpacity = op)}
+					onDashChange={(d) => (strokeDash = d)}
+					onShapeFillChange={(f) => (shapeFillEnabled = f)}
+					onCornerRadiusChange={(r) => (rectCornerRadius = r)}
+					onBackgroundChange={(bg) => (background = bg)}
+					onGridToggle={() => (showGrid = !showGrid)}
+					onGridSpacingChange={(sp) => (gridSpacing = sp)}
+					onOpenTemplates={() => (showTemplateModal = true)}
+					onSwapOrientation={swapCanvasOrientation}
+				/>
+			</div>
+		{/if}
 	</div>
 
 	<!-- Toast Notification -->
 	{#if toastMessage}
 		<div class="toast" role="status" aria-live="polite">{toastMessage}</div>
 	{/if}
+
+	<!-- Canvas Size Template Picker Modal -->
+	<CanvasTemplateModal
+		open={showTemplateModal}
+		currentWidth={canvasWidth}
+		currentHeight={canvasHeight}
+		onSelectSize={applyCanvasSize}
+		onClose={() => (showTemplateModal = false)}
+	/>
 
 	<!-- Clear Confirmation Modal -->
 	{#if showClearModal}
@@ -1448,7 +1527,7 @@
 				</div>
 				<div class="shortcut-grid">
 					<div class="shortcut-row"><span>펜 / 형광펜 / 지우개</span><kbd>P</kbd> <kbd>H</kbd> <kbd>E</kbd></div>
-					<div class="shortcut-row"><span>직선 / 사각형 / 원</span><kbd>L</kbd> <kbd>R</kbd> <kbd>C</kbd></div>
+					<div class="shortcut-row"><span>직선 / 화살표 / 사각형 / 원</span><kbd>L</kbd> <kbd>A</kbd> <kbd>R</kbd> <kbd>C</kbd></div>
 					<div class="shortcut-row"><span>스포이드 (색상 추출)</span><kbd>I</kbd> 또는 <kbd>Alt</kbd>+클릭</div>
 					<div class="shortcut-row"><span>빠른 색상 선택</span><kbd>1</kbd> ~ <kbd>9</kbd></div>
 					<div class="shortcut-row"><span>정사각형 · 정원 · 45°</span><kbd>Shift</kbd> + 드래그</div>
@@ -1464,27 +1543,360 @@
 </div>
 
 <style>
-	.sr-only {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0, 0, 0, 0);
-		border: 0;
-	}
-
 	.studio-shell {
-		position: relative;
+		display: flex;
+		flex-direction: column;
 		width: 100%;
 		height: calc(100vh - 56px);
 		overflow: hidden;
 		background-color: #eef2f7;
-		background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
-		background-size: 20px 20px;
 		user-select: none;
 		-webkit-user-select: none;
+	}
+
+	/* Top Professional Studio Bar */
+	.studio-topbar {
+		height: 48px;
+		padding: 0 14px;
+		background: #ffffff;
+		border-bottom: 1px solid #e2e8f0;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		flex-shrink: 0;
+		z-index: 45;
+	}
+
+	.topbar-left,
+	.topbar-center,
+	.topbar-right {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.template-trigger {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 5px 11px;
+		border-radius: 10px;
+		border: 1px solid #e2e8f0;
+		background: #f8fafc;
+		color: #0f172a;
+		font-size: 12.5px;
+		font-weight: 700;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.template-trigger:hover {
+		background: #f1f5f9;
+		border-color: #cbd5e1;
+	}
+
+	.tpl-trigger-dims {
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-size: 11.5px;
+		font-weight: 700;
+		color: #2563eb;
+		background: #eff6ff;
+		padding: 2px 6px;
+		border-radius: 6px;
+	}
+
+	.bar-group {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+	}
+
+	.bar-divider {
+		width: 1px;
+		height: 20px;
+		background: #e2e8f0;
+		margin: 0 2px;
+	}
+
+	.bar-icon-btn {
+		width: 31px;
+		height: 31px;
+		border-radius: 9px;
+		border: none;
+		background: transparent;
+		color: #334155;
+		font-size: 14px;
+		font-weight: 700;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: all 0.14s ease;
+	}
+
+	.bar-icon-btn:hover:not(:disabled) {
+		background: #f1f5f9;
+		color: #0f172a;
+	}
+
+	.bar-icon-btn.active {
+		background: #eff6ff;
+		color: #2563eb;
+	}
+
+	.bar-icon-btn:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+
+	.save-badge {
+		font-size: 11px;
+		font-weight: 700;
+		color: #059669;
+		background: #ecfdf5;
+		padding: 3px 8px;
+		border-radius: 9999px;
+		white-space: nowrap;
+	}
+
+	.zoom-controls {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+	}
+
+	.zoom-label {
+		border: none;
+		background: transparent;
+		color: #0f172a;
+		font-size: 12px;
+		font-weight: 700;
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		min-width: 46px;
+		padding: 5px 6px;
+		border-radius: 8px;
+		cursor: pointer;
+		text-align: center;
+	}
+
+	.zoom-label:hover {
+		background: #f1f5f9;
+	}
+
+	.zoom-fit-btn {
+		border: 1px solid #e2e8f0;
+		background: #f8fafc;
+		color: #475569;
+		font-size: 11px;
+		font-weight: 700;
+		padding: 3px 7px;
+		border-radius: 7px;
+		cursor: pointer;
+	}
+
+	.zoom-fit-btn:hover {
+		background: #f1f5f9;
+		color: #0f172a;
+	}
+
+	.clear-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 6px 11px;
+		background: #fef2f2;
+		color: #dc2626;
+		border: 1px solid #fecaca;
+		border-radius: 10px;
+		font-size: 12.5px;
+		font-weight: 700;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: all 0.15s ease;
+	}
+
+	.clear-btn:hover:not(:disabled) {
+		background: #fee2e2;
+		border-color: #fca5a5;
+		color: #b91c1c;
+	}
+
+	.clear-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	.export-anchor {
+		position: relative;
+	}
+
+	.export-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 6px 13px;
+		background: #0f172a;
+		color: #ffffff;
+		border: none;
+		border-radius: 10px;
+		font-size: 12.5px;
+		font-weight: 700;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.export-btn:hover {
+		background: #1e293b;
+	}
+
+	.export-menu {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		width: 234px;
+		padding: 6px;
+		background: rgba(255, 255, 255, 0.98);
+		backdrop-filter: blur(16px);
+		border: 1px solid #e2e8f0;
+		border-radius: 14px;
+		box-shadow: 0 18px 36px -8px rgba(15, 23, 42, 0.2);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		z-index: 60;
+	}
+
+	.export-item {
+		width: 100%;
+		text-align: left;
+		border: none;
+		background: transparent;
+		padding: 9px 11px;
+		border-radius: 10px;
+		cursor: pointer;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.export-item:hover {
+		background: #f1f5f9;
+	}
+
+	.export-item-title {
+		font-size: 13px;
+		font-weight: 700;
+		color: #0f172a;
+	}
+
+	.export-item-sub {
+		font-size: 11.5px;
+		color: #64748b;
+	}
+
+	.export-sep {
+		height: 1px;
+		background: #e2e8f0;
+		margin: 4px 6px;
+	}
+
+	/* Main 3-Column Studio Body */
+	.studio-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		position: relative;
+	}
+
+	/* Left Vertical Tool Sidebar */
+	.left-tool-rail {
+		width: 62px;
+		height: 100%;
+		background: #ffffff;
+		border-right: 1px solid #e2e8f0;
+		padding: 10px 7px;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 8px;
+		overflow-y: auto;
+		flex-shrink: 0;
+		z-index: 35;
+	}
+
+	.rail-section {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 5px;
+		width: 100%;
+	}
+
+	.rail-label {
+		font-size: 10px;
+		font-weight: 800;
+		color: #94a3b8;
+		letter-spacing: -0.2px;
+		margin-bottom: 1px;
+	}
+
+	.rail-btn {
+		position: relative;
+		width: 44px;
+		height: 40px;
+		border-radius: 11px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: #475569;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		transition: all 0.14s ease;
+	}
+
+	.rail-btn:hover:not(.active) {
+		background: #f1f5f9;
+		color: #0f172a;
+	}
+
+	.rail-btn.active {
+		background: #0f172a;
+		color: #ffffff;
+		box-shadow: 0 4px 10px -2px rgba(15, 23, 42, 0.3);
+	}
+
+	.rail-key {
+		position: absolute;
+		right: 4px;
+		bottom: 3px;
+		font-size: 9px;
+		font-weight: 800;
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		opacity: 0.6;
+	}
+
+	.rail-btn.active .rail-key {
+		opacity: 0.85;
+	}
+
+	.rail-divider {
+		width: 30px;
+		height: 1px;
+		background: #e2e8f0;
+		flex-shrink: 0;
+	}
+
+	/* Center Canvas Stage Area */
+	.canvas-stage-area {
+		flex: 1;
+		min-width: 0;
+		position: relative;
+		overflow: hidden;
+		background-color: #eef2f7;
+		background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+		background-size: 20px 20px;
 	}
 
 	.canvas-viewport {
@@ -1551,22 +1963,23 @@
 		flex-shrink: 0;
 	}
 
+	/* Bottom-Left Desktop Status Bar */
 	.desktop-status-bar {
 		position: absolute;
-		top: 66px;
-		left: 16px;
-		z-index: 35;
+		bottom: 12px;
+		left: 14px;
+		z-index: 32;
 		pointer-events: none;
 		display: inline-flex;
 		align-items: center;
 		gap: 7px;
 		padding: 5px 11px;
-		background: rgba(255, 255, 255, 0.82);
+		background: rgba(255, 255, 255, 0.88);
 		backdrop-filter: blur(12px);
 		-webkit-backdrop-filter: blur(12px);
-		border: 1px solid rgba(226, 232, 240, 0.9);
+		border: 1px solid rgba(226, 232, 240, 0.95);
 		border-radius: 10px;
-		box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+		box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.1);
 		font-size: 11.5px;
 		color: #475569;
 	}
@@ -1595,528 +2008,31 @@
 		color: #64748b;
 	}
 
-	/* Top HUD */
-	.hud-top {
-		position: absolute;
-		top: 14px;
-		left: 16px;
-		right: 16px;
-		z-index: 40;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		pointer-events: none;
-	}
-
-	.hud-pill {
-		pointer-events: auto;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 6px 10px;
-		background: rgba(255, 255, 255, 0.88);
-		backdrop-filter: blur(16px);
-		-webkit-backdrop-filter: blur(16px);
-		border: 1px solid rgba(226, 232, 240, 0.9);
-		border-radius: 16px;
-		box-shadow: 0 6px 20px -6px rgba(15, 23, 42, 0.12);
-	}
-
-	.hud-group {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-	}
-
-	.hud-divider {
-		width: 1px;
-		height: 20px;
-		background-color: #e2e8f0;
+	.inspector-wrap {
+		height: 100%;
 		flex-shrink: 0;
 	}
 
-	.preset-select {
-		border: none;
-		background: #f1f5f9;
-		color: #334155;
-		font-size: 12.5px;
-		font-weight: 700;
-		padding: 6px 10px;
-		border-radius: 10px;
-		cursor: pointer;
-		outline: none;
-	}
-
-	.preset-select:hover {
-		background: #e2e8f0;
-	}
-
-	.bg-switcher {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 0 4px;
-	}
-
-	.bg-dot {
-		width: 20px;
-		height: 20px;
-		border-radius: 50%;
-		border: 1.5px solid #cbd5e1;
-		cursor: pointer;
-		padding: 0;
-		transition: transform 0.15s, box-shadow 0.15s;
-	}
-
-	.bg-dot.checker {
-		background-image:
-			linear-gradient(45deg, #cbd5e1 25%, transparent 25%),
-			linear-gradient(-45deg, #cbd5e1 25%, transparent 25%),
-			linear-gradient(45deg, transparent 75%, #cbd5e1 75%),
-			linear-gradient(-45deg, transparent 75%, #cbd5e1 75%);
-		background-size: 8px 8px;
-		background-position: 0 0, 0 4px, 4px -4px, -4px 0;
-		background-color: white;
-	}
-
-	.bg-dot:hover {
-		transform: scale(1.12);
-	}
-
-	.bg-dot.active {
-		box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2563eb;
-		border-color: #2563eb;
-	}
-
-	.save-badge {
-		font-size: 11.5px;
-		font-weight: 700;
-		color: #059669;
-		background: #ecfdf5;
-		padding: 4px 8px;
-		border-radius: 9999px;
-		white-space: nowrap;
-	}
-
-	.hud-icon-btn {
-		width: 32px;
-		height: 32px;
-		border-radius: 10px;
-		border: none;
-		background: transparent;
-		color: #334155;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		cursor: pointer;
-		transition: all 0.15s ease;
-	}
-
-	.hud-icon-btn:hover:not(:disabled) {
-		background: #f1f5f9;
-		color: #0f172a;
-	}
-
-	.hud-icon-btn.active {
-		background: #eff6ff;
-		color: #2563eb;
-	}
-
-	.hud-icon-btn:disabled {
-		opacity: 0.35;
-		cursor: not-allowed;
-	}
-
-	.clear-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		padding: 6px 12px;
-		background: #fef2f2;
-		color: #dc2626;
-		border: 1px solid #fecaca;
-		border-radius: 11px;
-		font-size: 13px;
-		font-weight: 700;
-		cursor: pointer;
-		white-space: nowrap;
-		transition: all 0.16s ease;
-	}
-
-	.clear-btn:hover:not(:disabled) {
-		background: #fee2e2;
-		border-color: #fca5a5;
-		color: #b91c1c;
-	}
-
-	.clear-btn:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
-	}
-
-	.zoom-controls {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-	}
-
-	.zoom-label {
-		border: none;
-		background: transparent;
-		color: #334155;
-		font-size: 12.5px;
-		font-weight: 700;
-		min-width: 46px;
-		padding: 5px 6px;
-		border-radius: 8px;
-		cursor: pointer;
-		text-align: center;
-	}
-
-	.zoom-label:hover {
-		background: #f1f5f9;
-	}
-
-	.export-anchor {
-		position: relative;
-	}
-
-	.export-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 7px 14px;
-		background: #0f172a;
-		color: white;
-		border: none;
-		border-radius: 11px;
-		font-size: 13px;
-		font-weight: 700;
-		cursor: pointer;
-		transition: all 0.18s ease;
-	}
-
-	.export-btn:hover {
-		background: #1e293b;
-		transform: translateY(-1px);
-	}
-
-	.export-menu {
-		position: absolute;
-		top: calc(100% + 10px);
-		right: 0;
-		width: 230px;
-		padding: 6px;
-		background: rgba(255, 255, 255, 0.96);
-		backdrop-filter: blur(16px);
-		border: 1px solid #e2e8f0;
-		border-radius: 14px;
-		box-shadow: 0 18px 36px -8px rgba(15, 23, 42, 0.18);
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		z-index: 60;
-	}
-
-	.export-item {
-		width: 100%;
-		text-align: left;
-		border: none;
-		background: transparent;
-		padding: 9px 11px;
-		border-radius: 10px;
-		cursor: pointer;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		transition: background 0.14s ease;
-	}
-
-	.export-item:hover {
-		background: #f1f5f9;
-	}
-
-	.export-item-title {
-		font-size: 13px;
-		font-weight: 700;
-		color: #0f172a;
-	}
-
-	.export-item-sub {
-		font-size: 11.5px;
-		color: #64748b;
-	}
-
-	.export-sep {
-		height: 1px;
-		background: #e2e8f0;
-		margin: 4px 6px;
-	}
-
-	/* Bottom Floating Dock */
-	.floating-dock {
-		position: absolute;
-		bottom: 18px;
-		left: 50%;
-		transform: translateX(-50%);
-		z-index: 40;
-		width: max-content;
-		max-width: calc(100vw - 24px);
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 8px 14px;
-		background: rgba(255, 255, 255, 0.9);
-		backdrop-filter: blur(18px);
-		-webkit-backdrop-filter: blur(18px);
-		border: 1px solid rgba(226, 232, 240, 0.95);
-		border-radius: 22px;
-		box-shadow:
-			0 12px 32px -8px rgba(15, 23, 42, 0.16),
-			0 4px 10px -4px rgba(15, 23, 42, 0.08);
-		overflow-x: auto;
-		scrollbar-width: none;
-	}
-
-	.floating-dock::-webkit-scrollbar {
+	/* Mobile Bottom Dock (Hidden on Desktop) */
+	.mobile-dock {
 		display: none;
-	}
-
-	.tool-pill-group {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		background: #f1f5f9;
-		padding: 4px;
-		border-radius: 14px;
-		flex-shrink: 0;
-	}
-
-	.tool-btn {
-		width: 36px;
-		height: 36px;
-		border-radius: 11px;
-		border: none;
-		background: transparent;
-		color: #475569;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		cursor: pointer;
-		transition: all 0.16s ease;
-		flex-shrink: 0;
-	}
-
-	.tool-btn:hover:not(.active) {
-		background: rgba(255, 255, 255, 0.65);
-		color: #0f172a;
-	}
-
-	.tool-btn.active {
-		background: #0f172a;
-		color: white;
-		box-shadow: 0 3px 8px rgba(15, 23, 42, 0.22);
-	}
-
-	.tool-mini-sep {
-		width: 1px;
-		height: 18px;
-		background: #cbd5e1;
-		margin: 0 2px;
-	}
-
-	.dock-divider {
-		width: 1px;
-		height: 28px;
-		background: #e2e8f0;
-		flex-shrink: 0;
-	}
-
-	.color-section {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		transition: opacity 0.2s ease;
-		flex-shrink: 0;
-	}
-
-	.color-section.dimmed {
-		opacity: 0.3;
-		pointer-events: none;
-	}
-
-	.swatch-list {
-		display: grid;
-		grid-template-columns: repeat(5, 20px);
-		gap: 5px;
-	}
-
-	.swatch-btn {
-		width: 20px;
-		height: 20px;
-		border-radius: 50%;
-		border: 1.5px solid rgba(15, 23, 42, 0.14);
-		cursor: pointer;
-		padding: 0;
-		transition: transform 0.14s ease, box-shadow 0.14s ease;
-	}
-
-	.swatch-btn:hover {
-		transform: scale(1.16);
-	}
-
-	.swatch-btn.active {
-		box-shadow: 0 0 0 2px white, 0 0 0 4px #2563eb;
-		transform: scale(1.1);
-	}
-
-	.color-picker-wrapper {
-		width: 34px;
-		height: 34px;
-		border-radius: 50%;
-		overflow: hidden;
-		position: relative;
-		box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.7), 0 0 0 1.5px rgba(15, 23, 42, 0.15);
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-		transition: transform 0.15s ease;
-	}
-
-	.color-picker-wrapper:hover {
-		transform: scale(1.08);
-	}
-
-	.color-picker-wrapper input[type='color'] {
-		position: absolute;
-		inset: -10px;
-		width: 60px;
-		height: 60px;
-		opacity: 0;
-		cursor: pointer;
-	}
-
-	.picker-ring {
-		font-size: 13px;
-		font-weight: 800;
-		color: white;
-		text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-		pointer-events: none;
-	}
-
-	.slider-group {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-shrink: 0;
-	}
-
-	.slider-control {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		background: #f1f5f9;
-		padding: 6px 12px;
-		border-radius: 12px;
-	}
-
-	.dot-preview {
-		border-radius: 50%;
-		display: inline-block;
-		flex-shrink: 0;
-		box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.15);
-	}
-
-	.slider-label {
-		font-size: 11.5px;
-		font-weight: 700;
-		color: #64748b;
-	}
-
-	.slider-value {
-		font-size: 12px;
-		font-weight: 700;
-		color: #334155;
-		min-width: 34px;
-		text-align: right;
-	}
-
-	.modern-slider {
-		-webkit-appearance: none;
-		appearance: none;
-		width: 82px;
-		height: 5px;
-		background: #cbd5e1;
-		border-radius: 9999px;
-		outline: none;
-	}
-
-	.modern-slider.short {
-		width: 62px;
-	}
-
-	.modern-slider::-webkit-slider-thumb {
-		-webkit-appearance: none;
-		appearance: none;
-		width: 16px;
-		height: 16px;
-		border-radius: 50%;
-		background: white;
-		border: 2px solid #0f172a;
-		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-		cursor: pointer;
-	}
-
-	.fill-toggle {
-		border: 1px solid #cbd5e1;
-		background: white;
-		color: #334155;
-		font-size: 12px;
-		font-weight: 700;
-		padding: 7px 11px;
-		border-radius: 11px;
-		cursor: pointer;
-		white-space: nowrap;
-		flex-shrink: 0;
-		transition: all 0.15s ease;
-	}
-
-	.fill-toggle.active {
-		background: #2563eb;
-		border-color: #2563eb;
-		color: white;
 	}
 
 	/* Toast */
 	.toast {
-		position: absolute;
-		top: 72px;
+		position: fixed;
+		top: 112px;
 		left: 50%;
 		transform: translateX(-50%);
-		z-index: 70;
+		z-index: 80;
 		padding: 9px 18px;
 		background: rgba(15, 23, 42, 0.92);
-		color: white;
+		color: #ffffff;
 		font-size: 13px;
 		font-weight: 600;
 		border-radius: 9999px;
 		box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.35);
-		animation: toastIn 0.2s ease-out;
 		white-space: nowrap;
-	}
-
-	@keyframes toastIn {
-		from {
-			opacity: 0;
-			transform: translate(-50%, -8px);
-		}
-		to {
-			opacity: 1;
-			transform: translate(-50%, 0);
-		}
 	}
 
 	/* Modals */
@@ -2135,7 +2051,7 @@
 	.modal-card {
 		width: 100%;
 		max-width: 400px;
-		background: white;
+		background: #ffffff;
 		border-radius: 20px;
 		padding: 24px;
 		box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.28);
@@ -2143,7 +2059,7 @@
 	}
 
 	.shortcuts-card {
-		max-width: 460px;
+		max-width: 470px;
 	}
 
 	.modal-head {
@@ -2182,11 +2098,6 @@
 		font-weight: 700;
 	}
 
-	.close-btn:hover {
-		background: #e2e8f0;
-		color: #0f172a;
-	}
-
 	.modal-actions {
 		display: flex;
 		justify-content: flex-end;
@@ -2207,16 +2118,10 @@
 		background: #f1f5f9;
 		color: #334155;
 	}
-	.btn-secondary:hover {
-		background: #e2e8f0;
-	}
 
 	.btn-danger {
 		background: #dc2626;
-		color: white;
-	}
-	.btn-danger:hover {
-		background: #b91c1c;
+		color: #ffffff;
 	}
 
 	.shortcut-grid {
@@ -2259,48 +2164,101 @@
 		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 	}
 
-	@media (max-width: 900px) {
-		.hud-top {
-			flex-wrap: wrap;
-			top: 10px;
-			left: 10px;
-			right: 10px;
-			gap: 8px;
-		}
+	/* Tablet & Mobile Responsive Fallback */
+	@media (max-width: 1024px) {
 		.save-badge,
-		.opacity-control,
-		.desktop-status-bar {
+		.status-hint {
 			display: none;
-		}
-		.floating-dock {
-			bottom: 12px;
-			padding: 7px 10px;
-			gap: 8px;
 		}
 	}
 
-	@media (max-width: 600px) {
-		.preset-select {
-			max-width: 104px;
-			font-size: 11.5px;
-			padding: 5px 6px;
-		}
-		.zoom-controls {
+	@media (max-width: 900px) {
+		.left-tool-rail,
+		.inspector-wrap,
+		.inspector-toggle,
+		.desktop-status-bar,
+		.zoom-fit-btn {
 			display: none;
 		}
-		.clear-btn {
-			padding: 7px 9px;
+
+		.mobile-dock {
+			position: absolute;
+			bottom: 12px;
+			left: 50%;
+			transform: translateX(-50%);
+			z-index: 40;
+			max-width: calc(100vw - 20px);
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 7px 10px;
+			background: rgba(255, 255, 255, 0.94);
+			backdrop-filter: blur(14px);
+			border: 1px solid #e2e8f0;
+			border-radius: 16px;
+			box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.16);
+			overflow-x: auto;
 		}
+
+		.m-group {
+			display: flex;
+			gap: 4px;
+			flex-shrink: 0;
+		}
+
+		.m-btn {
+			border: none;
+			background: #f1f5f9;
+			color: #334155;
+			font-size: 11.5px;
+			font-weight: 700;
+			padding: 6px 9px;
+			border-radius: 9px;
+			cursor: pointer;
+			white-space: nowrap;
+		}
+
+		.m-btn.active {
+			background: #0f172a;
+			color: #ffffff;
+		}
+
+		.m-color {
+			width: 28px;
+			height: 28px;
+			border-radius: 50%;
+			border: 1.5px solid rgba(15, 23, 42, 0.16);
+			overflow: hidden;
+			position: relative;
+			flex-shrink: 0;
+		}
+
+		.m-color input {
+			position: absolute;
+			inset: -10px;
+			width: 50px;
+			height: 50px;
+			opacity: 0;
+		}
+
+		.m-slider {
+			width: 72px;
+			flex-shrink: 0;
+		}
+
+		.m-width {
+			font-size: 11.5px;
+			font-weight: 700;
+			color: #334155;
+			min-width: 30px;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.tpl-trigger-name,
+		.zoom-controls,
 		.clear-btn span {
 			display: none;
-		}
-		.swatch-list {
-			grid-template-columns: repeat(5, 18px);
-			gap: 4px;
-		}
-		.swatch-btn {
-			width: 18px;
-			height: 18px;
 		}
 	}
 </style>

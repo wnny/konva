@@ -98,6 +98,7 @@ function isValidElement(item: unknown): item is DrawElement {
 				el.width > 0
 			);
 		case 'line':
+		case 'arrow':
 			return isNumberArray(el.points, 4) && el.points.length === 4 && isFiniteNumber(el.width);
 		case 'rect':
 			return (

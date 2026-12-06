@@ -1,9 +1,22 @@
 import Konva from 'konva';
-import { BACKGROUND_OPTIONS, type CanvasBackground, type DrawElement } from './types';
+import {
+	BACKGROUND_OPTIONS,
+	type CanvasBackground,
+	type DrawElement,
+	type StrokeDash
+} from './types';
 
 export function getBackgroundFill(bg: CanvasBackground): string | null {
 	const found = BACKGROUND_OPTIONS.find((opt) => opt.id === bg);
 	return found ? found.fill : '#ffffff';
+}
+
+export function getDashArray(dash: StrokeDash | undefined, strokeWidth: number): number[] | undefined {
+	if (!dash || dash === 'solid') return undefined;
+	const unit = Math.max(3, strokeWidth);
+	if (dash === 'dashed') return [unit * 2.6, unit * 1.8];
+	if (dash === 'dotted') return [1, unit * 1.9];
+	return undefined;
 }
 
 export function createKonvaNode(element: DrawElement): Konva.Shape {
@@ -14,6 +27,7 @@ export function createKonvaNode(element: DrawElement): Konva.Shape {
 				points: element.points,
 				stroke: element.color,
 				strokeWidth: element.width,
+				dash: element.tool === 'pen' ? getDashArray(element.dash, element.width) : undefined,
 				opacity: element.tool === 'eraser' ? 1 : element.opacity,
 				lineCap: 'round',
 				lineJoin: 'round',
@@ -29,6 +43,24 @@ export function createKonvaNode(element: DrawElement): Konva.Shape {
 				points: element.points,
 				stroke: element.color,
 				strokeWidth: element.width,
+				dash: getDashArray(element.dash, element.width),
+				opacity: element.opacity,
+				lineCap: 'round',
+				lineJoin: 'round',
+				listening: false,
+				perfectDrawEnabled: false
+			});
+
+		case 'arrow':
+			return new Konva.Arrow({
+				id: element.id,
+				points: element.points,
+				stroke: element.color,
+				fill: element.color,
+				strokeWidth: element.width,
+				pointerLength: Math.max(10, element.width * 3.2),
+				pointerWidth: Math.max(9, element.width * 2.8),
+				dash: getDashArray(element.dash, element.width),
 				opacity: element.opacity,
 				lineCap: 'round',
 				lineJoin: 'round',
@@ -45,6 +77,8 @@ export function createKonvaNode(element: DrawElement): Konva.Shape {
 				height: element.height,
 				stroke: element.color,
 				strokeWidth: element.strokeWidth,
+				dash: getDashArray(element.dash, element.strokeWidth),
+				cornerRadius: element.cornerRadius ?? 0,
 				fill: element.fill ?? undefined,
 				opacity: element.opacity,
 				lineJoin: 'round',
@@ -61,6 +95,7 @@ export function createKonvaNode(element: DrawElement): Konva.Shape {
 				radiusY: Math.max(0.5, element.radiusY),
 				stroke: element.color,
 				strokeWidth: element.strokeWidth,
+				dash: getDashArray(element.dash, element.strokeWidth),
 				fill: element.fill ?? undefined,
 				opacity: element.opacity,
 				listening: false,
