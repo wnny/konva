@@ -173,3 +173,42 @@ export function syncDrawingLayer(
 
 	drawingLayer.batchDraw();
 }
+
+export function rgbToHex(r: number, g: number, b: number): string {
+	const toHex = (n: number) =>
+		Math.max(0, Math.min(255, Math.round(n)))
+			.toString(16)
+			.padStart(2, '0');
+	return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function sampleColorAtPointer(
+	bgLayer: Konva.Layer,
+	drawingLayer: Konva.Layer,
+	pointer: { x: number; y: number },
+	background: CanvasBackground
+): string | null {
+	const scratch = document.createElement('canvas');
+	scratch.width = 1;
+	scratch.height = 1;
+	const ctx = scratch.getContext('2d');
+	if (!ctx) return null;
+
+	const bgFill = getBackgroundFill(background) ?? '#ffffff';
+	ctx.fillStyle = bgFill;
+	ctx.fillRect(0, 0, 1, 1);
+
+	for (const layer of [bgLayer, drawingLayer]) {
+		const nativeCanvas = layer.getNativeCanvasElement();
+		const ratio = layer.getCanvas().getPixelRatio();
+		const sx = Math.floor(pointer.x * ratio);
+		const sy = Math.floor(pointer.y * ratio);
+		if (sx >= 0 && sy >= 0 && sx < nativeCanvas.width && sy < nativeCanvas.height) {
+			ctx.drawImage(nativeCanvas, sx, sy, 1, 1, 0, 0, 1, 1);
+		}
+	}
+
+	const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+	return rgbToHex(r, g, b);
+}
+

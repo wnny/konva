@@ -1,4 +1,12 @@
-export type ToolType = 'pen' | 'highlighter' | 'eraser' | 'line' | 'rect' | 'ellipse' | 'hand';
+export type ToolType =
+	| 'pen'
+	| 'highlighter'
+	| 'eraser'
+	| 'line'
+	| 'rect'
+	| 'ellipse'
+	| 'eyedropper'
+	| 'hand';
 
 export type CanvasBackground = 'white' | 'paper' | 'dark' | 'transparent';
 

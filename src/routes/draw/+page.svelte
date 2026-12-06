@@ -41,6 +41,7 @@
 		createKonvaNode,
 		renderBackgroundLayer,
 		renderGridLayer,
+		sampleColorAtPointer,
 		syncDrawingLayer
 	} from '$lib/draw/renderer';
 	import {
@@ -49,8 +50,20 @@
 		downloadArtworkPng
 	} from '$lib/draw/export';
 
+	const TOOL_LABELS: Record<ToolType, string> = {
+		pen: '펜',
+		highlighter: '형광펜',
+		eraser: '지우개',
+		line: '직선',
+		rect: '사각형',
+		ellipse: '원 / 타원',
+		eyedropper: '스포이드',
+		hand: '화면 이동'
+	};
+
 	// DOM & Konva refs
 	let viewportEl = $state<HTMLDivElement | null>(null);
+	let konvaHostEl = $state<HTMLDivElement | null>(null);
 	let stage: Konva.Stage | null = null;
 	let bgLayer: Konva.Layer | null = null;
 	let drawingLayer: Konva.Layer | null = null;
@@ -80,6 +93,7 @@
 
 	// UI overlays & interaction state
 	let isSpacePressed = $state(false);
+	let isAltPressed = $state(false);
 	let isPanning = $state(false);
 	let showExportMenu = $state(false);
 	let showClearModal = $state(false);
@@ -87,10 +101,11 @@
 	let toastMessage = $state<string | null>(null);
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-	// Brush cursor preview
+	// Desktop brush cursor & live canvas coordinate preview
 	let cursorVisible = $state(false);
 	let cursorX = $state(0);
 	let cursorY = $state(0);
+	let cursorCanvasPos = $state<Point | null>(null);
 
 	// Imperative drawing session state (not reactive for 60fps pointer updates)
 	let isDrawing = false;
@@ -104,19 +119,29 @@
 	let lastPinchCenter: Point | null = null;
 
 	// Derived states
-	let effectiveTool = $derived<ToolType>(isSpacePressed ? 'hand' : currentTool);
+	let effectiveTool = $derived<ToolType>(
+		isSpacePressed ? 'hand' : isAltPressed ? 'eyedropper' : currentTool
+	);
 	let canUndoState = $derived(canUndo(history));
 	let canRedoState = $derived(canRedo(history));
 	let elementCount = $derived(history.present.length);
 	let zoomPercent = $derived(Math.round(zoomScale * 100));
 	let isShapeTool = $derived(
-		currentTool === 'line' || currentTool === 'rect' || currentTool === 'ellipse'
+		effectiveTool === 'line' || effectiveTool === 'rect' || effectiveTool === 'ellipse'
 	);
 	let isColorDisabled = $derived(effectiveTool === 'eraser' || effectiveTool === 'hand');
 	let showBrushCursor = $derived(
 		cursorVisible &&
 			!isPanning &&
 			(effectiveTool === 'pen' || effectiveTool === 'highlighter' || effectiveTool === 'eraser')
+	);
+	let activeToolLabel = $derived(TOOL_LABELS[effectiveTool]);
+	let isCursorInsideCanvas = $derived(
+		cursorCanvasPos !== null &&
+			cursorCanvasPos.x >= 0 &&
+			cursorCanvasPos.x <= canvasWidth &&
+			cursorCanvasPos.y >= 0 &&
+			cursorCanvasPos.y <= canvasHeight
 	);
 
 	let activeWidth = $derived.by(() => {
@@ -125,10 +150,60 @@
 		return penWidth;
 	});
 
+	let brushCursorSize = $derived(Math.max(8, activeWidth * zoomScale));
+
 	let activePresetId = $derived(
 		CANVAS_SIZE_PRESETS.find((p) => p.width === canvasWidth && p.height === canvasHeight)?.id ??
 			'custom'
 	);
+
+	function handleViewportPointerMove(e: PointerEvent) {
+		if (e.pointerType === 'touch') {
+			cursorVisible = false;
+			cursorCanvasPos = null;
+			return;
+		}
+		if (!viewportEl) return;
+		const rect = viewportEl.getBoundingClientRect();
+		const localX = e.clientX - rect.left;
+		const localY = e.clientY - rect.top;
+		cursorX = localX;
+		cursorY = localY;
+		cursorVisible = true;
+
+		if (stage) {
+			const pt = screenToCanvas({ x: localX, y: localY }, stage.position(), stage.scaleX());
+			cursorCanvasPos = { x: Math.round(pt.x), y: Math.round(pt.y) };
+		}
+	}
+
+	function handleViewportPointerLeave() {
+		cursorVisible = false;
+		cursorCanvasPos = null;
+	}
+
+	function pickColorAtScreenPoint(pointer: Point) {
+		if (!bgLayer || !drawingLayer) return;
+		const hex = sampleColorAtPointer(bgLayer, drawingLayer, pointer, background);
+		if (hex) {
+			currentColor = hex;
+			if (currentTool === 'eyedropper') {
+				selectTool('pen');
+			}
+			showToast(`색상 추출됨: ${hex.toUpperCase()}`);
+		}
+	}
+
+	function zoomToActualSize() {
+		if (!stage) return;
+		const center = { x: stage.width() / 2, y: stage.height() / 2 };
+		const result = computeZoomAroundPoint(center, stage.position(), stage.scaleX(), 1);
+		stage.scale({ x: result.scale, y: result.scale });
+		stage.position(result.position);
+		stage.batchDraw();
+		zoomScale = result.scale;
+		showToast('100% 실제 크기로 보기');
+	}
 
 	function setActiveWidth(value: number) {
 		const clamped = Math.min(60, Math.max(1, Math.round(value)));
@@ -453,11 +528,11 @@
 		}
 		hydrated = true;
 
-		if (!viewportEl) return;
+		if (!viewportEl || !konvaHostEl) return;
 		const rect = viewportEl.getBoundingClientRect();
 
 		stage = new Konva.Stage({
-			container: viewportEl,
+			container: konvaHostEl,
 			width: Math.max(300, rect.width),
 			height: Math.max(300, rect.height)
 		});
@@ -498,18 +573,26 @@
 				return;
 			}
 
-			// Ignore right-click
-			if ('button' in e.evt && e.evt.button === 2) return;
-
-			// Middle mouse button or Hand tool / Spacebar => Pan
-			const isMiddleClick = 'button' in e.evt && e.evt.button === 1;
-			if (isMiddleClick || effectiveTool === 'hand') {
+			// Middle mouse button, Right mouse button, or Hand tool / Spacebar => Pan
+			const isMiddleOrRightClick = 'button' in e.evt && (e.evt.button === 1 || e.evt.button === 2);
+			if (isMiddleOrRightClick || effectiveTool === 'hand') {
 				e.evt.preventDefault();
 				const pointer = stage.getPointerPosition();
 				if (!pointer) return;
 				isPanning = true;
 				panStartPointer = pointer;
 				panStartStagePos = { ...stage.position() };
+				return;
+			}
+
+			// Eyedropper tool or Alt+Click => Pick color directly from canvas
+			const isAltClick = 'altKey' in e.evt && Boolean(e.evt.altKey);
+			if (effectiveTool === 'eyedropper' || isAltClick) {
+				e.evt.preventDefault();
+				const pointer = stage.getPointerPosition();
+				if (pointer) {
+					pickColorAtScreenPoint(pointer);
+				}
 				return;
 			}
 
@@ -546,15 +629,6 @@
 		// Pointer / Mouse / Touch move
 		stage.on('mousemove touchmove', (e) => {
 			if (!stage) return;
-
-			// Update brush cursor overlay on mouse devices
-			if (!('touches' in e.evt)) {
-				const pointer = stage.getPointerPosition();
-				if (pointer) {
-					cursorX = pointer.x;
-					cursorY = pointer.y;
-				}
-			}
 
 			// Handle two-finger pinch-to-zoom & pan
 			if ('touches' in e.evt && e.evt.touches.length >= 2) {
@@ -633,10 +707,16 @@
 			finishCurrentInteraction();
 		});
 
-		// Wheel zoom centered on pointer
+		// Wheel: Alt+Wheel adjusts brush width; regular/Ctrl+Wheel zooms around pointer
 		stage.on('wheel', (e) => {
 			if (!stage) return;
 			e.evt.preventDefault();
+
+			if (e.evt.altKey) {
+				const step = e.evt.deltaY < 0 ? 2 : -2;
+				setActiveWidth(activeWidth + step);
+				return;
+			}
 
 			const pointer = stage.getPointerPosition();
 			if (!pointer) return;
@@ -676,6 +756,10 @@
 
 			if (isTyping) return;
 
+			if (e.key === 'Alt') {
+				isAltPressed = true;
+			}
+
 			const mod = e.metaKey || e.ctrlKey;
 
 			if (mod && e.key.toLowerCase() === 'z') {
@@ -700,9 +784,41 @@
 				return;
 			}
 
+			if (mod && e.key.toLowerCase() === 'c') {
+				e.preventDefault();
+				handleExport('clipboard');
+				return;
+			}
+
+			if (mod && e.key === '1') {
+				e.preventDefault();
+				zoomToActualSize();
+				return;
+			}
+
+			if (mod && e.key === '0') {
+				e.preventDefault();
+				fitToScreen();
+				return;
+			}
+
 			if (e.code === 'Space' && !e.repeat) {
 				e.preventDefault();
 				isSpacePressed = true;
+				return;
+			}
+
+			// Quick palette color selection (1-9)
+			if (!mod && !e.altKey && /^[1-9]$/.test(e.key)) {
+				const idx = Number(e.key) - 1;
+				const swatch = COLOR_PALETTE[idx];
+				if (swatch) {
+					currentColor = swatch.hex;
+					if (currentTool === 'eraser' || currentTool === 'hand') {
+						selectTool('pen');
+					}
+					showToast(`색상 선택: ${swatch.name}`);
+				}
 				return;
 			}
 
@@ -726,6 +842,9 @@
 				case 'c':
 				case 'o':
 					selectTool('ellipse');
+					break;
+				case 'i':
+					selectTool('eyedropper');
 					break;
 				case 'v':
 					selectTool('hand');
@@ -762,10 +881,15 @@
 					finishCurrentInteraction();
 				}
 			}
+			if (e.key === 'Alt') {
+				isAltPressed = false;
+			}
 		};
 
 		const handleWindowBlur = () => {
 			isSpacePressed = false;
+			isAltPressed = false;
+			cursorVisible = false;
 			finishCurrentInteraction();
 		};
 
@@ -1018,26 +1142,51 @@
 		class:cursor-none={showBrushCursor}
 		class:cursor-grab={effectiveTool === 'hand' && !isPanning}
 		class:cursor-grabbing={isPanning}
-		class:cursor-crosshair={isShapeTool && effectiveTool !== 'hand'}
+		class:cursor-crosshair={(isShapeTool || effectiveTool === 'eyedropper') && !isPanning}
 		bind:this={viewportEl}
-		onmouseenter={() => (cursorVisible = true)}
-		onmouseleave={() => (cursorVisible = false)}
+		onpointermove={handleViewportPointerMove}
+		onpointerleave={handleViewportPointerLeave}
+		oncontextmenu={(e) => e.preventDefault()}
 	>
+		<!-- Dedicated empty mount node for Konva so Konva never wipes sibling Svelte overlays -->
+		<div class="konva-host" bind:this={konvaHostEl}></div>
+
 		{#if showBrushCursor}
 			<div
 				class="brush-cursor"
 				class:is-eraser={effectiveTool === 'eraser'}
+				class:is-highlighter={effectiveTool === 'highlighter'}
 				style="
 					left: {cursorX}px;
 					top: {cursorY}px;
-					width: {Math.max(5, activeWidth * zoomScale)}px;
-					height: {Math.max(5, activeWidth * zoomScale)}px;
-					border-color: {effectiveTool === 'eraser' ? '#475569' : currentColor};
-					background-color: {effectiveTool === 'eraser' ? 'rgba(255, 255, 255, 0.45)' : 'transparent'};
+					width: {brushCursorSize}px;
+					height: {brushCursorSize}px;
+					border-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};
+					background-color: {effectiveTool === 'eraser' ? 'rgba(255, 255, 255, 0.35)' : 'transparent'};
 				"
 				aria-hidden="true"
-			></div>
+			>
+				<span
+					class="brush-cursor-dot"
+					style="background-color: {effectiveTool === 'eraser' ? '#334155' : currentColor};"
+				></span>
+			</div>
 		{/if}
+	</div>
+
+	<!-- Desktop Live Status Pill (Bottom-Left) -->
+	<div class="desktop-status-bar" aria-live="off">
+		<span class="status-tool">{activeToolLabel}</span>
+		<span class="status-sep">·</span>
+		<span class="status-coords" class:out={!isCursorInsideCanvas}>
+			{#if cursorCanvasPos}
+				X {cursorCanvasPos.x}, Y {cursorCanvasPos.y}
+			{:else}
+				{canvasWidth}×{canvasHeight}
+			{/if}
+		</span>
+		<span class="status-sep">·</span>
+		<span class="status-hint">Alt+휠 굵기 · 우클릭 이동 · Alt+클릭 스포이드</span>
 	</div>
 
 	<!-- Bottom Floating Glassmorphism Toolbar -->
@@ -1132,9 +1281,24 @@
 			<button
 				type="button"
 				class="tool-btn"
+				class:active={effectiveTool === 'eyedropper'}
+				onclick={() => selectTool('eyedropper')}
+				title="스포이드 (I 또는 Alt+클릭)"
+				aria-label="스포이드"
+			>
+				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="m2 22 1-1h3l9-9" />
+					<path d="M3 21v-3l9-9" />
+					<path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z" />
+				</svg>
+			</button>
+
+			<button
+				type="button"
+				class="tool-btn"
 				class:active={effectiveTool === 'hand'}
 				onclick={() => selectTool('hand')}
-				title="화면 이동 (V 또는 Space 길게 누르기)"
+				title="화면 이동 (V · Space 또는 우클릭 드래그)"
 				aria-label="화면 이동"
 			>
 				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1151,7 +1315,7 @@
 		<!-- Colors -->
 		<div class="color-section" class:dimmed={isColorDisabled}>
 			<div class="swatch-list" role="group" aria-label="추천 색상">
-				{#each COLOR_PALETTE as swatch (swatch.hex)}
+				{#each COLOR_PALETTE as swatch, i (swatch.hex)}
 					<button
 						type="button"
 						class="swatch-btn"
@@ -1159,7 +1323,7 @@
 						style="background-color: {swatch.hex}"
 						disabled={isColorDisabled}
 						onclick={() => (currentColor = swatch.hex)}
-						title={swatch.name}
+						title={i < 9 ? `${swatch.name} (${i + 1})` : swatch.name}
 						aria-label={swatch.name}
 					></button>
 				{/each}
@@ -1175,7 +1339,7 @@
 
 		<!-- Brush Width & Opacity / Fill -->
 		<div class="slider-group">
-			<div class="slider-control" title="선 굵기 ([ / ] 키로 조절)">
+			<div class="slider-control" title="선 굵기 ([ / ] 또는 Alt+휠)">
 				<span
 					class="dot-preview"
 					style="
@@ -1197,7 +1361,7 @@
 				<span class="slider-value">{activeWidth}px</span>
 			</div>
 
-			{#if effectiveTool !== 'eraser' && effectiveTool !== 'hand'}
+			{#if effectiveTool !== 'eraser' && effectiveTool !== 'hand' && effectiveTool !== 'eyedropper'}
 				<div class="slider-control opacity-control" title="투명도">
 					<span class="slider-label">투명도</span>
 					<input
@@ -1276,7 +1440,7 @@
 				onclick={(e) => e.stopPropagation()}
 			>
 				<div class="modal-head">
-					<h2 id="shortcuts-modal-title">키보드 단축키</h2>
+					<h2 id="shortcuts-modal-title">데스크탑 단축키 안내</h2>
 					<button type="button" class="close-btn" onclick={() => (showShortcutsModal = false)} aria-label="닫기">
 						✕
 					</button>
@@ -1284,12 +1448,14 @@
 				<div class="shortcut-grid">
 					<div class="shortcut-row"><span>펜 / 형광펜 / 지우개</span><kbd>P</kbd> <kbd>H</kbd> <kbd>E</kbd></div>
 					<div class="shortcut-row"><span>직선 / 사각형 / 원</span><kbd>L</kbd> <kbd>R</kbd> <kbd>C</kbd></div>
+					<div class="shortcut-row"><span>스포이드 (색상 추출)</span><kbd>I</kbd> 또는 <kbd>Alt</kbd>+클릭</div>
+					<div class="shortcut-row"><span>빠른 색상 선택</span><kbd>1</kbd> ~ <kbd>9</kbd></div>
 					<div class="shortcut-row"><span>정사각형 · 정원 · 45°</span><kbd>Shift</kbd> + 드래그</div>
-					<div class="shortcut-row"><span>화면 이동 (팬)</span><kbd>Space</kbd> + 드래그</div>
-					<div class="shortcut-row"><span>브러시 굵기 조절</span><kbd>[</kbd> / <kbd>]</kbd></div>
+					<div class="shortcut-row"><span>화면 이동 (팬)</span><kbd>Space</kbd> / 우클릭 드래그</div>
+					<div class="shortcut-row"><span>브러시 굵기 조절</span><kbd>[</kbd> <kbd>]</kbd> 또는 <kbd>Alt</kbd>+휠</div>
 					<div class="shortcut-row"><span>실행 취소 / 다시 실행</span><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></div>
-					<div class="shortcut-row"><span>확대 / 축소 / 맞춤</span><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></div>
-					<div class="shortcut-row"><span>그리드 토글 / PNG 저장</span><kbd>G</kbd> / <kbd>Ctrl+S</kbd></div>
+					<div class="shortcut-row"><span>확대·축소 / 맞춤 / 100%</span><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> <kbd>Ctrl+1</kbd></div>
+					<div class="shortcut-row"><span>그리드 / 복사 / 저장</span><kbd>G</kbd> <kbd>Ctrl+C</kbd> <kbd>Ctrl+S</kbd></div>
 				</div>
 			</div>
 		</div>
@@ -1327,17 +1493,28 @@
 		overflow: hidden;
 	}
 
-	.canvas-viewport.cursor-none {
-		cursor: none;
+	.konva-host {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
 	}
-	.canvas-viewport.cursor-grab {
-		cursor: grab;
+
+	.canvas-viewport.cursor-none,
+	.canvas-viewport.cursor-none :global(*) {
+		cursor: none !important;
 	}
-	.canvas-viewport.cursor-grabbing {
-		cursor: grabbing;
+	.canvas-viewport.cursor-grab,
+	.canvas-viewport.cursor-grab :global(*) {
+		cursor: grab !important;
 	}
-	.canvas-viewport.cursor-crosshair {
-		cursor: crosshair;
+	.canvas-viewport.cursor-grabbing,
+	.canvas-viewport.cursor-grabbing :global(*) {
+		cursor: grabbing !important;
+	}
+	.canvas-viewport.cursor-crosshair,
+	.canvas-viewport.cursor-crosshair :global(*) {
+		cursor: crosshair !important;
 	}
 
 	.brush-cursor {
@@ -1346,12 +1523,75 @@
 		transform: translate(-50%, -50%);
 		border-radius: 50%;
 		border: 1.5px solid #2563eb;
-		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
-		z-index: 20;
+		box-shadow:
+			0 0 0 1px rgba(255, 255, 255, 0.9),
+			inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		z-index: 30;
+		will-change: left, top, width, height;
 	}
 
 	.brush-cursor.is-eraser {
 		border-style: dashed;
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.95);
+	}
+
+	.brush-cursor.is-highlighter {
+		opacity: 0.85;
+	}
+
+	.brush-cursor-dot {
+		width: 3px;
+		height: 3px;
+		border-radius: 50%;
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.95);
+		flex-shrink: 0;
+	}
+
+	.desktop-status-bar {
+		position: absolute;
+		top: 66px;
+		left: 16px;
+		z-index: 35;
+		pointer-events: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 5px 11px;
+		background: rgba(255, 255, 255, 0.82);
+		backdrop-filter: blur(12px);
+		-webkit-backdrop-filter: blur(12px);
+		border: 1px solid rgba(226, 232, 240, 0.9);
+		border-radius: 10px;
+		box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+		font-size: 11.5px;
+		color: #475569;
+	}
+
+	.status-tool {
+		font-weight: 700;
+		color: #0f172a;
+	}
+
+	.status-coords {
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-weight: 600;
+		color: #2563eb;
+		min-width: 82px;
+	}
+
+	.status-coords.out {
+		color: #94a3b8;
+	}
+
+	.status-sep {
+		color: #cbd5e1;
+	}
+
+	.status-hint {
+		color: #64748b;
 	}
 
 	/* Top HUD */
@@ -2005,7 +2245,8 @@
 			gap: 8px;
 		}
 		.save-badge,
-		.opacity-control {
+		.opacity-control,
+		.desktop-status-bar {
 			display: none;
 		}
 		.floating-dock {
