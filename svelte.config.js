@@ -20,7 +20,7 @@ const config = {
 			strict: true
 		}),
 		alias: {
-			"@/*": "./path/to/lib/*",
+			"@/*": "./src/lib/*",
 		},
 		paths: {
    		   base: process.argv.includes('dev') ? '' : '/konva'

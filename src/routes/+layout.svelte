@@ -1,115 +1,136 @@
 <script lang="ts">
-  // SvelteKit에서 현재 주소(URL)를 알아내기 위해 page 스토어를 가져옵니다.
-  import { page } from '$app/stores';
+	import { base } from '$app/paths';
+	import { page } from '$app/stores';
 
-  // Svelte 5에서는 하위 페이지의 내용을 'children'이라는 이름의 prop으로 받습니다.
-  let { children } = $props();
+	let { children } = $props();
 </script>
 
 <header class="navbar">
-  <div class="nav-content">
-    <a href="/" class="logo">
-      <span class="logo-icon">🎨</span>
-      Yumi Draw
-    </a>
+	<div class="nav-content">
+		<a href="{base}/" class="logo">
+			<span class="logo-mark" aria-hidden="true">
+				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M12 19l7-7 3 3-7 7-3-3z" />
+					<path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
+					<path d="M2 2l7.586 7.586" />
+					<circle cx="11" cy="11" r="2" />
+				</svg>
+			</span>
+			<span>Yumi Draw</span>
+		</a>
 
-    <nav class="menu">
-      <a 
-        href="/" 
-        class="nav-link" 
-        class:active={$page.url.pathname === '/'}
-      >
-        홈
-      </a>
-      <a 
-        href="/draw" 
-        class="nav-link" 
-        class:active={$page.url.pathname === '/draw'}
-      >
-        그리기 보드
-      </a>
-    </nav>
-  </div>
+		<nav class="menu" aria-label="주 메뉴">
+			<a href="{base}/" class="nav-link" class:active={$page.route.id === '/'}>홈</a>
+			<a href="{base}/draw/" class="nav-link" class:active={$page.route.id === '/draw'}>
+				그리기 보드
+			</a>
+		</nav>
+	</div>
 </header>
 
 <main class="page-content">
-  {@render children()}
+	{@render children()}
 </main>
 
 <style>
-:global(body), :global(button), :global(input) {
-  font-family: "Asta Sans", sans-serif;
-  font-optical-sizing: auto;
-  font-style: normal;
-}
-  /* 헤더를 화면 상단에 고정하고 그림자를 줍니다. */
-  .navbar {
-    position: sticky;
-    top: 0;
-    z-index: 100;
-    background-color: rgba(255, 255, 255, 0.9);
-    backdrop-filter: blur(8px); /* 반투명 블러 효과 */
-    border-bottom: 1px solid #e2e8f0;
-    width: 100%;
-  }
+	:global(*),
+	:global(*::before),
+	:global(*::after) {
+		box-sizing: border-box;
+	}
 
-  .nav-content {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 0 24px;
-    height: 64px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
+	:global(html),
+	:global(body) {
+		margin: 0;
+		padding: 0;
+		background-color: #f8fafc;
+		color: #0f172a;
+		-webkit-font-smoothing: antialiased;
+	}
 
-  /* 로고 스타일 */
-  .logo {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 20px;
-    font-weight: 800;
-    color: #0f172a;
-    text-decoration: none;
-    letter-spacing: -0.5px;
-  }
+	:global(body),
+	:global(button),
+	:global(input),
+	:global(select) {
+		font-family: 'Asta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+		font-optical-sizing: auto;
+		font-style: normal;
+	}
 
-  .logo-icon {
-    font-size: 24px;
-  }
+	.navbar {
+		position: sticky;
+		top: 0;
+		z-index: 100;
+		height: 56px;
+		background-color: rgba(255, 255, 255, 0.88);
+		backdrop-filter: blur(12px);
+		-webkit-backdrop-filter: blur(12px);
+		border-bottom: 1px solid #e2e8f0;
+		width: 100%;
+	}
 
-  /* 메뉴 스타일 */
-  .menu {
-    display: flex;
-    gap: 24px;
-  }
+	.nav-content {
+		max-width: 1280px;
+		margin: 0 auto;
+		padding: 0 20px;
+		height: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
 
-  .nav-link {
-    font-size: 15px;
-    font-weight: 600;
-    color: #64748b;
-    text-decoration: none;
-    padding: 8px 12px;
-    border-radius: 8px;
-    transition: all 0.2s;
-  }
+	.logo {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		font-size: 19px;
+		font-weight: 800;
+		color: #0f172a;
+		text-decoration: none;
+		letter-spacing: -0.4px;
+	}
 
-  .nav-link:hover {
-    color: #0f172a;
-    background-color: #f1f5f9;
-  }
+	.logo-mark {
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+		background: linear-gradient(135deg, #2563eb, #7c3aed);
+		color: white;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 4px 10px -2px rgba(37, 99, 235, 0.35);
+	}
 
-  /* 현재 보고 있는 페이지의 메뉴를 강조(파란색)해줍니다. */
-  .nav-link.active {
-    color: #2563eb;
-    background-color: #eff6ff;
-  }
+	.menu {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
 
-  /* 하위 콘텐츠 영역 설정 */
-  .page-content {
-    display: flex;
-    flex-direction: column;
-    min-height: calc(100vh - 64px); /* 전체 높이에서 헤더 높이(64px) 제외 */
-  }
+	.nav-link {
+		font-size: 14px;
+		font-weight: 600;
+		color: #64748b;
+		text-decoration: none;
+		padding: 7px 14px;
+		border-radius: 9999px;
+		transition: all 0.18s ease;
+	}
+
+	.nav-link:hover {
+		color: #0f172a;
+		background-color: #f1f5f9;
+	}
+
+	.nav-link.active {
+		color: #2563eb;
+		background-color: #eff6ff;
+	}
+
+	.page-content {
+		display: flex;
+		flex-direction: column;
+		min-height: calc(100vh - 56px);
+	}
 </style>
